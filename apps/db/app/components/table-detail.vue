@@ -19,11 +19,12 @@ import {
   TableRow,
 } from '~/components/ui/table'
 
-import type { ColumnInfo } from '~/shared/types/table'
+import type { ColumnInfo, FilterClause, ActiveFilters } from '~/shared/types/table'
 import KeyIcon from '~icons/lucide/key-round'
 import LinkIcon from '~icons/lucide/link'
 import StarIcon from '~icons/lucide/star'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '~/components/ui/tooltip'
+import ColumnFilterPopover from './column-filter-popover.vue'
 
 interface Props {
   columns: string[]
@@ -35,6 +36,7 @@ interface Props {
   }
   visibleColumns?: string[]
   columnInfo?: ColumnInfo[]
+  activeFilters?: ActiveFilters
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -63,6 +65,8 @@ const columnInfoMap = computed(() => {
 
 const emit = defineEmits<{
   'update:sort': [sort: { column: string, direction: 'asc' | 'desc' }]
+  'apply-filter': [filter: FilterClause]
+  'clear-filter': [column: string]
 }>()
 
 function toggleSort(column: string) {
@@ -195,6 +199,13 @@ function openJsonModal(column: string, value: unknown) {
               <component
                 :is="getSortIcon(column)"
                 class="h-3 w-3 text-muted-foreground"
+              />
+              <ColumnFilterPopover
+                :column="column"
+                :column-type="columnInfoMap.get(column)?.type"
+                :filter="activeFilters?.[column]"
+                @apply-filter="(f) => emit('apply-filter', f)"
+                @clear-filter="(c) => emit('clear-filter', c)"
               />
             </div>
           </TableHead>

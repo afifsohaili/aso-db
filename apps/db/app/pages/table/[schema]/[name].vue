@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { FetchTableRecordsResult, RelationInfo, TableStructure, TableInfo } from '~/shared/types/table'
+import type { FetchTableRecordsResult, RelationInfo, TableStructure, TableInfo, FilterClause, ActiveFilters } from '~/shared/types/table'
 
 interface SortState {
   column: string | null
@@ -76,6 +76,105 @@ const sortQuery = computed(() => {
   return `&sort=${sort.value.column}&order=${sort.value.direction}`
 })
 
+// Active filters from URL query params
+const activeFilters = computed<ActiveFilters>(() => {
+  const filterParams = route.query.filter
+  if (!filterParams) return {}
+
+  const filterStrings = Array.isArray(filterParams) ? filterParams : [filterParams]
+  const filters: ActiveFilters = {}
+
+  for (const filterStr of filterStrings) {
+    const parts = (filterStr as string).split(':')
+    if (parts.length < 2) continue
+
+    const column = parts[0]
+    const operator = parts[1]
+
+    // Skip invalid
+    if (!column || !operator) continue
+
+    const noValueOps = ['is_null', 'is_not_null', 'is_true', 'is_false']
+    if (noValueOps.includes(operator)) {
+      filters[column] = { column, operator }
+    }
+    else {
+      const value = parts.slice(2).join(':')
+      filters[column] = { column, operator, value }
+    }
+  }
+
+  return filters
+})
+
+// Build filter query string
+const filterQuery = computed(() => {
+  const filters = activeFilters.value
+  const columns = Object.keys(filters)
+  if (columns.length === 0) return ''
+
+  return columns.map((col) => {
+    const f = filters[col]
+    if (f.value !== undefined) {
+      return `filter=${encodeURIComponent(`${f.column}:${f.operator}:${f.value}`)}`
+    }
+    return `filter=${encodeURIComponent(`${f.column}:${f.operator}`)}`
+  }).join('&')
+})
+
+function applyFilter(filter: FilterClause) {
+  page.value = 1
+  const query = { ...route.query }
+  const currentFilters = { ...activeFilters.value }
+  currentFilters[filter.column] = filter
+
+  // Convert to array of filter strings
+  const filterStrings = Object.values(currentFilters).map((f) => {
+    if (f.value !== undefined) {
+      return `${f.column}:${f.operator}:${f.value}`
+    }
+    return `${f.column}:${f.operator}`
+  })
+
+  if (filterStrings.length === 0) {
+    delete query.filter
+  }
+  else if (filterStrings.length === 1) {
+    query.filter = filterStrings[0]
+  }
+  else {
+    query.filter = filterStrings
+  }
+
+  router.replace({ query })
+}
+
+function clearFilter(column: string) {
+  page.value = 1
+  const query = { ...route.query }
+  const currentFilters = { ...activeFilters.value }
+  delete currentFilters[column]
+
+  const filterStrings = Object.values(currentFilters).map((f) => {
+    if (f.value !== undefined) {
+      return `${f.column}:${f.operator}:${f.value}`
+    }
+    return `${f.column}:${f.operator}`
+  })
+
+  if (filterStrings.length === 0) {
+    delete query.filter
+  }
+  else if (filterStrings.length === 1) {
+    query.filter = filterStrings[0]
+  }
+  else {
+    query.filter = filterStrings
+  }
+
+  router.replace({ query })
+}
+
 // Joined tables from URL query param
 const joinedTables = computed(() => {
   const joins = route.query.joins
@@ -107,9 +206,9 @@ const joinsQuery = computed(() => {
 
 // Fetch table data
 const { data, error, refresh } = await useFetch<FetchTableRecordsResult>(
-  () => `/api/tables/${schema}/${tableName}?page=${page.value}&limit=${limit.value}${sortQuery.value}${joinsQuery.value}`,
+  () => `/api/tables/${schema}/${tableName}?page=${page.value}&limit=${limit.value}${sortQuery.value}${joinsQuery.value}${filterQuery.value ? `&${filterQuery.value}` : ''}`,
   {
-    watch: [page, limit, sortQuery, joinsQuery],
+    watch: [page, limit, sortQuery, joinsQuery, filterQuery],
   },
 )
 
@@ -135,13 +234,14 @@ const { data: allRelationsData } = await useAsyncData(
 // All visible tables (base + joined) for transitive join discovery
 const visibleTables = computed(() => [tableName, ...joinedTables.value])
 
-// Watch for route changes and reset pagination/sort
+// Watch for route changes and reset pagination/sort/filters
 watch([() => route.params.schema, () => route.params.name], () => {
   page.value = 1
   sort.value = { column: null, direction: null }
   const query = { ...route.query }
   delete query.sort
   delete query.order
+  delete query.filter
   router.replace({ query })
 })
 
@@ -312,7 +412,10 @@ function removeJoin(tableNameToRemove: string) {
               :sort="sort"
               :visible-columns="visibleColumns"
               :column-info="data.structure?.columns"
+              :active-filters="activeFilters"
               @update:sort="updateSort"
+              @apply-filter="applyFilter"
+              @clear-filter="clearFilter"
             />
 
             <Pagination

@@ -1,6 +1,6 @@
 import type { Pool } from 'pg'
 import { getPool, fetchTableStructure } from '../../../utils/db'
-import type { FetchTableRecordsOptions, FetchTableRecordsResult, RelationInfo, TableStructure } from '../../../../shared/types/table'
+import type { FetchTableRecordsOptions, FetchTableRecordsResult, RelationInfo, TableStructure, FilterClause, FilterOperator } from '../../../../shared/types/table'
 
 export interface FetchOptions extends FetchTableRecordsOptions {
   sort?: string | null
@@ -20,6 +20,155 @@ function isValidSortColumn(name: string): boolean {
   if (parts.length === 1) return isValidIdentifier(parts[0])
   if (parts.length === 2) return isValidIdentifier(parts[0]) && isValidIdentifier(parts[1])
   return false
+}
+
+// Validate filter column - can be "column" or "table.column"
+function isValidFilterColumn(name: string): boolean {
+  return isValidSortColumn(name)
+}
+
+const VALID_OPERATORS: FilterOperator[] = [
+  'eq', 'contains', 'starts_with', 'ends_with',
+  'gt', 'lt', 'gte', 'lte',
+  'is_true', 'is_false', 'is_null', 'is_not_null',
+]
+
+function isValidOperator(op: string): op is FilterOperator {
+  return VALID_OPERATORS.includes(op as FilterOperator)
+}
+
+function parseFilters(filterParam: string | string[] | undefined): FilterClause[] {
+  if (!filterParam) return []
+
+  const filterStrings = Array.isArray(filterParam) ? filterParam : [filterParam]
+  const filters: FilterClause[] = []
+
+  for (const filterStr of filterStrings) {
+    // Format: column:operator:value
+    // For operators without values (is_null, is_not_null, is_true, is_false): column:operator
+    const parts = filterStr.split(':')
+    if (parts.length < 2) {
+      throw createError({
+        statusCode: 400,
+        statusMessage: `Invalid filter format: ${filterStr}`,
+      })
+    }
+
+    const column = parts[0]
+    const operator = parts[1]
+
+    if (!isValidFilterColumn(column)) {
+      throw createError({
+        statusCode: 400,
+        statusMessage: `Invalid filter column: ${column}`,
+      })
+    }
+
+    if (!isValidOperator(operator)) {
+      throw createError({
+        statusCode: 400,
+        statusMessage: `Invalid filter operator: ${operator}`,
+      })
+    }
+
+    // Operators that don't need a value
+    const noValueOperators: FilterOperator[] = ['is_null', 'is_not_null', 'is_true', 'is_false']
+    if (noValueOperators.includes(operator)) {
+      filters.push({ column, operator })
+    }
+    else {
+      // Reconstruct value (may contain colons)
+      const value = parts.slice(2).join(':')
+      if (value === undefined || value === '') {
+        throw createError({
+          statusCode: 400,
+          statusMessage: `Filter operator ${operator} requires a value`,
+        })
+      }
+      filters.push({ column, operator, value })
+    }
+  }
+
+  return filters
+}
+
+function buildWhereClause(
+  filters: FilterClause[],
+  schema: string,
+  tableName: string,
+): { clause: string, values: (string | boolean | null)[] } {
+  if (filters.length === 0) {
+    return { clause: '', values: [] }
+  }
+
+  const conditions: string[] = []
+  const values: (string | boolean | null)[] = []
+
+  for (const filter of filters) {
+    const { column, operator } = filter
+
+    // Determine the fully qualified column name
+    let qualifiedColumn: string
+    if (column.includes('.')) {
+      const [table, col] = column.split('.')
+      qualifiedColumn = `"${schema}"."${table}"."${col}"`
+    }
+    else {
+      qualifiedColumn = `"${schema}"."${tableName}"."${column}"`
+    }
+
+    switch (operator) {
+      case 'eq':
+        conditions.push(`${qualifiedColumn} = $${values.length + 1}`)
+        values.push(filter.value!)
+        break
+      case 'contains':
+        conditions.push(`${qualifiedColumn} ILIKE $${values.length + 1}`)
+        values.push(`%${filter.value!}%`)
+        break
+      case 'starts_with':
+        conditions.push(`${qualifiedColumn} ILIKE $${values.length + 1}`)
+        values.push(`${filter.value!}%`)
+        break
+      case 'ends_with':
+        conditions.push(`${qualifiedColumn} ILIKE $${values.length + 1}`)
+        values.push(`%${filter.value!}`)
+        break
+      case 'gt':
+        conditions.push(`${qualifiedColumn} > $${values.length + 1}`)
+        values.push(filter.value!)
+        break
+      case 'lt':
+        conditions.push(`${qualifiedColumn} < $${values.length + 1}`)
+        values.push(filter.value!)
+        break
+      case 'gte':
+        conditions.push(`${qualifiedColumn} >= $${values.length + 1}`)
+        values.push(filter.value!)
+        break
+      case 'lte':
+        conditions.push(`${qualifiedColumn} <= $${values.length + 1}`)
+        values.push(filter.value!)
+        break
+      case 'is_true':
+        conditions.push(`${qualifiedColumn} = true`)
+        break
+      case 'is_false':
+        conditions.push(`${qualifiedColumn} = false`)
+        break
+      case 'is_null':
+        conditions.push(`${qualifiedColumn} IS NULL`)
+        break
+      case 'is_not_null':
+        conditions.push(`${qualifiedColumn} IS NOT NULL`)
+        break
+    }
+  }
+
+  return {
+    clause: `WHERE ${conditions.join(' AND ')}`,
+    values,
+  }
 }
 
 interface JoinClause {
@@ -138,9 +287,9 @@ async function resolveJoins(
 
 async function fetchTableRecords(
   poolInstance: Pool,
-  options: FetchOptions & { joins?: string[] },
+  options: FetchOptions & { joins?: string[], filters?: FilterClause[] },
 ): Promise<FetchTableRecordsResult> {
-  const { schema, tableName, page, limit, sort, order, joins } = options
+  const { schema, tableName, page, limit, sort, order, joins, filters } = options
   const offset = (page - 1) * limit
 
   // Resolve joins if provided
@@ -171,21 +320,31 @@ async function fetchTableRecords(
   }
 
   // Build FROM + JOINs
-  let query = `SELECT ${selectColumns} FROM "${schema}"."${tableName}"`
+  let fromClause = `FROM "${schema}"."${tableName}"`
   for (const join of joinClauses) {
     if (join.direction === 'outgoing') {
-      query += ` LEFT JOIN "${join.joinSchema}"."${join.joinTable}" ON "${join.tableSchema}"."${join.tableName}"."${join.joinColumn}" = "${join.joinSchema}"."${join.joinTable}"."${join.targetColumn}"`
+      fromClause += ` LEFT JOIN "${join.joinSchema}"."${join.joinTable}" ON "${join.tableSchema}"."${join.tableName}"."${join.joinColumn}" = "${join.joinSchema}"."${join.joinTable}"."${join.targetColumn}"`
     }
     else {
-      query += ` LEFT JOIN "${join.tableSchema}"."${join.tableName}" ON "${join.tableSchema}"."${join.tableName}"."${join.joinColumn}" = "${join.joinSchema}"."${join.joinTable}"."${join.targetColumn}"`
+      fromClause += ` LEFT JOIN "${join.tableSchema}"."${join.tableName}" ON "${join.tableSchema}"."${join.tableName}"."${join.joinColumn}" = "${join.joinSchema}"."${join.joinTable}"."${join.targetColumn}"`
     }
   }
 
-  // Get total count (count base table rows only, not joined rows)
+  // Build WHERE clause from filters
+  const whereResult = buildWhereClause(filters || [], schema, tableName)
+
+  // Get total count (respects filters, but preserves base table count when no filters)
+  const countQuery = whereResult.clause
+    ? `SELECT COUNT(*) as count ${fromClause} ${whereResult.clause}`
+    : `SELECT COUNT(*) as count FROM "${schema}"."${tableName}"`
   const countResult = await poolInstance.query<{ count: string }>(
-    `SELECT COUNT(*) as count FROM "${schema}"."${tableName}"`,
+    countQuery,
+    whereResult.clause ? whereResult.values : [],
   )
   const totalCount = Number.parseInt(countResult.rows[0].count, 10)
+
+  // Build main query
+  let query = `SELECT ${selectColumns} ${fromClause} ${whereResult.clause}`
 
   // Add sorting
   if (sort && order && isValidSortColumn(sort)) {
@@ -199,12 +358,13 @@ async function fetchTableRecords(
     }
   }
 
-  query += ` LIMIT $1 OFFSET $2`
+  query += ` LIMIT $${whereResult.values.length + 1} OFFSET $${whereResult.values.length + 2}`
 
   // Get records with pagination
+  const queryValues = [...whereResult.values, limit, offset]
   const recordsResult = await poolInstance.query<Record<string, unknown>>(
     query,
-    [limit, offset],
+    queryValues,
   )
 
   // Get column names from first row
@@ -239,7 +399,7 @@ async function fetchTableRecords(
 
 export default defineEventHandler(async (event) => {
   const { schema, name } = getRouterParams(event)
-  const { page = '1', limit = '50', sort, order, joins: joinsParam } = getQuery(event)
+  const { page = '1', limit = '50', sort, order, joins: joinsParam, filter: filterParam } = getQuery(event)
 
   // Validate identifiers
   if (!schema || !name || !isValidIdentifier(schema) || !isValidIdentifier(name)) {
@@ -283,6 +443,19 @@ export default defineEventHandler(async (event) => {
     // Note: max 3 joins (4 tables total) is enforced in the UI, not here
   }
 
+  // Parse and validate filters
+  let filters: FilterClause[]
+  try {
+    filters = parseFilters(filterParam as string | string[] | undefined)
+  }
+  catch (err: any) {
+    if (err.statusCode) throw err
+    throw createError({
+      statusCode: 400,
+      statusMessage: 'Invalid filter parameter',
+    })
+  }
+
   try {
     const poolInstance = getPool()
 
@@ -308,6 +481,7 @@ export default defineEventHandler(async (event) => {
         sort: sort as string | undefined,
         order: validOrder,
         joins,
+        filters,
       }),
       fetchTableStructure(poolInstance, schema, tableName),
     ])

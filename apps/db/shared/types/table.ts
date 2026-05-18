@@ -23,6 +23,28 @@ export interface RelationInfo {
   targetColumn: string
 }
 
+export type FilterOperator =
+  | 'eq'
+  | 'contains'
+  | 'starts_with'
+  | 'ends_with'
+  | 'gt'
+  | 'lt'
+  | 'gte'
+  | 'lte'
+  | 'is_true'
+  | 'is_false'
+  | 'is_null'
+  | 'is_not_null'
+
+export interface FilterClause {
+  column: string
+  operator: FilterOperator
+  value?: string
+}
+
+export type ActiveFilters = Record<string, FilterClause>
+
 export interface FetchTableRecordsOptions {
   schema: string
   tableName: string
@@ -31,6 +53,7 @@ export interface FetchTableRecordsOptions {
   sort?: string
   order?: 'asc' | 'desc' | null
   joins?: string[]
+  filters?: FilterClause[]
 }
 
 export interface ColumnInfo {
