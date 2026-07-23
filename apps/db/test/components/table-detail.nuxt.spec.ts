@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { flushPromises } from '@vue/test-utils'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
 import VueJsonPretty from 'vue-json-pretty'
 import TableDetail from '~/components/table-detail.vue'
@@ -208,6 +209,7 @@ describe('TableDetail', () => {
     // Find JSON cell by looking for whitespace-pre in data cells (not headers)
     const jsonCell = component.find('td .cursor-pointer')
     await jsonCell.trigger('click')
+    await flushPromises()
 
     // Dialog uses teleport, search in document.body
     const vueJsonPretty = component.findComponent(VueJsonPretty)
@@ -228,6 +230,7 @@ describe('TableDetail', () => {
 
     const jsonCell = component.find('td .cursor-pointer')
     await jsonCell.trigger('click')
+    await flushPromises()
 
     const vueJsonPretty = component.findComponent(VueJsonPretty)
     expect(vueJsonPretty.exists()).toBe(true)
@@ -271,5 +274,98 @@ describe('TableDetail', () => {
     const lineCount = cellText.split('\n').length
     expect(lineCount).toBeLessThanOrEqual(8) // 7 lines + "..."
     expect(cellText).toContain('...')
+  })
+
+  it('does not render edit buttons by default', async () => {
+    const component = await mountSuspended(TableDetail, {
+      props: {
+        columns: mockColumns,
+        records: mockRecords,
+      },
+    })
+
+    expect(component.findAll('[data-testid="edit-row-button"]').length).toBe(0)
+
+    const headers = component.findAllComponents(TableHead)
+    expect(headers.length).toBe(mockColumns.length)
+  })
+
+  it('renders an edit button per row when isWriteMode is true', async () => {
+    const component = await mountSuspended(TableDetail, {
+      props: {
+        columns: mockColumns,
+        records: mockRecords,
+        isWriteMode: true,
+        columnInfo: [
+          { name: 'id', type: 'integer', nullable: false, defaultValue: null, constraints: ['PRIMARY KEY'], comment: null, isPrimaryKey: true, isForeignKey: false },
+          { name: 'email', type: 'text', nullable: true, defaultValue: null, constraints: [], comment: null, isPrimaryKey: false, isForeignKey: false },
+          { name: 'name', type: 'text', nullable: true, defaultValue: null, constraints: [], comment: null, isPrimaryKey: false, isForeignKey: false },
+          { name: 'is_active', type: 'boolean', nullable: true, defaultValue: null, constraints: [], comment: null, isPrimaryKey: false, isForeignKey: false },
+        ],
+      },
+    })
+
+    const editButtons = component.findAll('[data-testid="edit-row-button"]')
+    expect(editButtons.length).toBe(mockRecords.length)
+
+    const headers = component.findAllComponents(TableHead)
+    expect(headers.length).toBe(mockColumns.length + 1)
+  })
+
+  it('emits edit-row with rowKey and record when edit button is clicked', async () => {
+    const component = await mountSuspended(TableDetail, {
+      props: {
+        columns: mockColumns,
+        records: mockRecords,
+        isWriteMode: true,
+        columnInfo: [
+          { name: 'id', type: 'integer', nullable: false, defaultValue: null, constraints: ['PRIMARY KEY'], comment: null, isPrimaryKey: true, isForeignKey: false },
+          { name: 'email', type: 'text', nullable: true, defaultValue: null, constraints: [], comment: null, isPrimaryKey: false, isForeignKey: false },
+          { name: 'name', type: 'text', nullable: true, defaultValue: null, constraints: [], comment: null, isPrimaryKey: false, isForeignKey: false },
+          { name: 'is_active', type: 'boolean', nullable: true, defaultValue: null, constraints: [], comment: null, isPrimaryKey: false, isForeignKey: false },
+        ],
+      },
+    })
+
+    const editButtons = component.findAll('[data-testid="edit-row-button"]')
+    await editButtons[0].trigger('click')
+
+    expect(component.emitted('edit-row')).toHaveLength(1)
+    expect(component.emitted('edit-row')![0]).toEqual([{
+      rowKey: JSON.stringify({ id: 1 }),
+      record: mockRecords[0],
+    }])
+  })
+
+  it('highlights dirty rows', async () => {
+    const component = await mountSuspended(TableDetail, {
+      props: {
+        columns: mockColumns,
+        records: mockRecords,
+        isWriteMode: true,
+        columnInfo: [
+          { name: 'id', type: 'integer', nullable: false, defaultValue: null, constraints: ['PRIMARY KEY'], comment: null, isPrimaryKey: true, isForeignKey: false },
+          { name: 'email', type: 'text', nullable: true, defaultValue: null, constraints: [], comment: null, isPrimaryKey: false, isForeignKey: false },
+          { name: 'name', type: 'text', nullable: true, defaultValue: null, constraints: [], comment: null, isPrimaryKey: false, isForeignKey: false },
+          { name: 'is_active', type: 'boolean', nullable: true, defaultValue: null, constraints: [], comment: null, isPrimaryKey: false, isForeignKey: false },
+        ],
+        dirtyRows: [
+          {
+            rowKey: JSON.stringify({ id: 2 }),
+            pkValues: { id: 2 },
+            originalValues: { email: 'b@c.com' },
+            changes: { email: 'bob@example.com' },
+            status: 'pending',
+          },
+        ],
+      },
+    })
+
+    const rows = component.findAllComponents(TableRow)
+    // rows[0] is the header row; rows[1..3] are data rows
+    expect(rows[1].classes()).not.toContain('bg-yellow-50')
+    expect(rows[2].classes()).toContain('bg-yellow-50')
+    expect(rows[2].classes()).toContain('border-yellow-400')
+    expect(rows[3].classes()).not.toContain('bg-yellow-50')
   })
 })

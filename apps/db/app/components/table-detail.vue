@@ -4,6 +4,7 @@ import ArrowDownIcon from '~icons/lucide/arrow-down'
 import ArrowUpDownIcon from '~icons/lucide/arrow-up-down'
 import ArrowUpIcon from '~icons/lucide/arrow-up'
 import { Badge } from '~/components/ui/badge'
+import { Button } from '~/components/ui/button'
 import {
   Dialog,
   DialogContent,
@@ -20,8 +21,10 @@ import {
 } from '~/components/ui/table'
 
 import type { ColumnInfo, FilterClause, ActiveFilters } from '~/shared/types/table'
+import type { DirtyRow } from '~/shared/types/update'
 import KeyIcon from '~icons/lucide/key-round'
 import LinkIcon from '~icons/lucide/link'
+import PencilIcon from '~icons/heroicons/pencil'
 import StarIcon from '~icons/lucide/star'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '~/components/ui/tooltip'
 import ColumnFilterPopover from './column-filter-popover.vue'
@@ -37,6 +40,9 @@ interface Props {
   visibleColumns?: string[]
   columnInfo?: ColumnInfo[]
   activeFilters?: ActiveFilters
+  isWriteMode?: boolean
+  dirtyRows?: DirtyRow[]
+  editableColumns?: string[]
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -45,6 +51,8 @@ const props = withDefaults(defineProps<Props>(), {
     column: undefined,
     direction: 'asc',
   }),
+  isWriteMode: false,
+  dirtyRows: () => [],
 })
 
 const displayColumns = computed(() => {
@@ -67,7 +75,31 @@ const emit = defineEmits<{
   'update:sort': [sort: { column: string, direction: 'asc' | 'desc' }]
   'apply-filter': [filter: FilterClause]
   'clear-filter': [column: string]
+  'edit-row': [payload: { rowKey: string, record: Record<string, any> }]
 }>()
+
+const primaryKeyColumns = computed(() => {
+  const pkCols = props.columnInfo?.filter(col => col.isPrimaryKey).map(col => col.name) ?? []
+  return pkCols.length > 0 ? pkCols : props.columns
+})
+
+const dirtyRowKeySet = computed(() => new Set(props.dirtyRows.map(row => row.rowKey)))
+
+function getRowKey(record: Record<string, any>): string {
+  const pkValues: Record<string, unknown> = {}
+  for (const column of primaryKeyColumns.value) {
+    pkValues[column] = record[column]
+  }
+  return JSON.stringify(pkValues)
+}
+
+function isDirty(record: Record<string, any>): boolean {
+  return dirtyRowKeySet.value.has(getRowKey(record))
+}
+
+function handleEditRow(record: Record<string, any>) {
+  emit('edit-row', { rowKey: getRowKey(record), record })
+}
 
 function toggleSort(column: string) {
   if (props.sort?.column === column) {
@@ -166,6 +198,9 @@ function openJsonModal(column: string, value: unknown) {
     <Table data-testid="table-detail">
       <TableHeader>
         <TableRow>
+          <TableHead v-if="isWriteMode" class="w-10">
+            <span class="sr-only">Edit</span>
+          </TableHead>
           <TableHead
             v-for="column in displayColumns"
             :key="column"
@@ -213,7 +248,25 @@ function openJsonModal(column: string, value: unknown) {
       </TableHeader>
 
       <TableBody>
-        <TableRow v-for="(record, rowIndex) in records" :key="rowIndex">
+        <TableRow
+          v-for="(record, rowIndex) in records"
+          :key="rowIndex"
+          :class="{ 'border-l-4 border-yellow-400 dark:border-yellow-600 bg-yellow-50 dark:bg-yellow-900/20': isDirty(record) }"
+        >
+          <TableCell
+            v-if="isWriteMode"
+            class="align-top text-left"
+          >
+            <Button
+              variant="ghost"
+              size="icon"
+              data-testid="edit-row-button"
+              aria-label="Edit row"
+              @click="handleEditRow(record)"
+            >
+              <PencilIcon class="h-4 w-4" />
+            </Button>
+          </TableCell>
           <TableCell
             v-for="column in displayColumns"
             :key="column"
@@ -238,7 +291,7 @@ function openJsonModal(column: string, value: unknown) {
         </TableRow>
 
         <TableRow v-if="records.length === 0">
-          <TableCell :colspan="displayColumns.length || 1" class="h-24 text-center align-top text-left">
+          <TableCell :colspan="(displayColumns.length + (isWriteMode ? 1 : 0)) || 1" class="h-24 text-center align-top text-left">
             No records found
           </TableCell>
         </TableRow>
