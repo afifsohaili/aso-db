@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import type { FetchTableRecordsResult, RelationInfo, TableStructure, TableInfo, FilterClause, ActiveFilters } from '~/shared/types/table'
+import type { RelationInfo, TableInfo, FilterClause, ActiveFilters, TableDataResponse } from '~/shared/types/table'
+import type { DirtyRow, UpdateRequest, UpdateResponse, UpdatePreviewRequest, UpdatePreviewResponse } from '~/shared/types/update'
 
 interface SortState {
   column: string | null
@@ -14,8 +15,22 @@ import {
 } from '@/components/ui/breadcrumb'
 import { Button } from '@/components/ui/button'
 import { Separator } from '@/components/ui/separator'
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+} from '~/components/ui/alert'
+import {
+  Dialog as UiDialog,
+  DialogContent as UiDialogContent,
+  DialogDescription as UiDialogDescription,
+  DialogFooter as UiDialogFooter,
+  DialogHeader as UiDialogHeader,
+  DialogTitle as UiDialogTitle,
+} from '~/components/ui/dialog'
 import ArrowLeftIcon from '~icons/heroicons/arrow-left'
 import SettingsIcon from '~icons/heroicons/cog-6-tooth'
+import SaveIcon from '~icons/heroicons/document-check'
 import PanelRightCloseIcon from '~icons/lucide/panel-right-close'
 import PanelRightOpenIcon from '~icons/lucide/panel-right-open'
 
@@ -23,6 +38,24 @@ const route = useRoute()
 const router = useRouter()
 const schema = route.params.schema as string
 const tableName = route.params.name as string
+
+// Config and write mode
+const { data: configData } = await useFetch<{
+  isReadOnly: boolean
+  host?: string
+  port?: number
+  database?: string
+  databaseUrl?: string
+}>('/api/config')
+
+function isRemoteHost(host?: string): boolean {
+  if (!host) return false
+  const lower = host.toLowerCase()
+  return lower !== 'localhost' && lower !== '127.0.0.1' && lower !== '::1'
+}
+
+const configIsReadOnly = computed(() => configData.value?.isReadOnly ?? true)
+const isRemoteHostValue = computed(() => isRemoteHost(configData.value?.host))
 
 // Fetch tables for command palette
 const { data: tablesData } = await useFetch<{ tables: TableInfo[] }>('/api/tables')
@@ -205,7 +238,7 @@ const joinsQuery = computed(() => {
 })
 
 // Fetch table data
-const { data, error, refresh } = await useFetch<FetchTableRecordsResult>(
+const { data, error, refresh } = await useFetch<TableDataResponse>(
   () => `/api/tables/${schema}/${tableName}?page=${page.value}&limit=${limit.value}${sortQuery.value}${joinsQuery.value}${filterQuery.value ? `&${filterQuery.value}` : ''}`,
   {
     watch: [page, limit, sortQuery, joinsQuery, filterQuery],
@@ -317,6 +350,204 @@ function removeJoin(tableNameToRemove: string) {
   }
   router.replace({ query })
 }
+
+// Row editing state
+const dirtyRows = ref<DirtyRow[]>([])
+const isEditDialogOpen = ref(false)
+const editDialogRecord = ref<Record<string, unknown> | null>(null)
+const editDialogOriginalRecord = ref<Record<string, unknown> | null>(null)
+const editDialogRowKey = ref<string | null>(null)
+const editDialogPkValues = ref<Record<string, unknown> | null>(null)
+
+const isSaving = ref(false)
+const isPreviewDialogOpen = ref(false)
+const previewSql = ref<string[]>([])
+const pendingUpdateRequest = ref<UpdateRequest | null>(null)
+
+const basePkColumns = computed(() => {
+  return data.value?.structure?.columns.filter(c => c.isPrimaryKey).map(c => c.name) ?? []
+})
+
+const hasPrimaryKey = computed(() => basePkColumns.value.length > 0)
+
+const isWriteMode = computed(() => !configIsReadOnly.value && hasPrimaryKey.value)
+
+function getPkValues(record: Record<string, unknown>): Record<string, unknown> {
+  const result: Record<string, unknown> = {}
+  for (const col of basePkColumns.value) {
+    result[col] = record[col]
+  }
+  return result
+}
+
+function getRowKey(record: Record<string, unknown>): string {
+  return JSON.stringify(getPkValues(record))
+}
+
+function onEditRow({ rowKey, record }: { rowKey: string, record: Record<string, unknown> }) {
+  const dirtyRow = dirtyRows.value.find(r => r.rowKey === rowKey)
+  const baseRecord = dirtyRow ? { ...record, ...dirtyRow.changes } : record
+  editDialogRowKey.value = rowKey
+  editDialogOriginalRecord.value = record
+  editDialogRecord.value = baseRecord
+  editDialogPkValues.value = getPkValues(record)
+  isEditDialogOpen.value = true
+}
+
+function onApplyEdit({ changes, originalValues }: { changes: Record<string, unknown>, originalValues: Record<string, unknown> }) {
+  const rowKey = editDialogRowKey.value
+  if (!rowKey) return
+
+  const existingIndex = dirtyRows.value.findIndex(r => r.rowKey === rowKey)
+
+  if (existingIndex === -1) {
+    if (Object.keys(changes).length === 0) {
+      isEditDialogOpen.value = false
+      return
+    }
+    dirtyRows.value.push({
+      rowKey,
+      pkValues: editDialogPkValues.value ?? {},
+      originalValues,
+      changes,
+      status: 'pending',
+    })
+    isEditDialogOpen.value = false
+    return
+  }
+
+  const existing = dirtyRows.value[existingIndex]
+  const mergedChanges = { ...existing.changes, ...changes }
+
+  const finalChanges: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(mergedChanges)) {
+    const originalValue = existing.originalValues[key] !== undefined
+      ? existing.originalValues[key]
+      : originalValues[key]
+    if (JSON.stringify(value) !== JSON.stringify(originalValue)) {
+      finalChanges[key] = value
+    }
+  }
+
+  if (Object.keys(finalChanges).length === 0) {
+    dirtyRows.value.splice(existingIndex, 1)
+  }
+  else {
+    dirtyRows.value[existingIndex] = {
+      ...existing,
+      changes: finalChanges,
+      status: 'pending',
+    }
+  }
+
+  isEditDialogOpen.value = false
+}
+
+function onCancelEdit() {
+  isEditDialogOpen.value = false
+}
+
+function buildBaseUpdates(): UpdatePreviewRequest['updates'] {
+  return dirtyRows.value.map((row) => {
+    const baseChanges: Record<string, unknown> = {}
+    for (const [key, value] of Object.entries(row.changes)) {
+      if (!key.includes('.')) {
+        baseChanges[key] = value
+      }
+    }
+    return {
+      schema,
+      table: tableName,
+      pkValues: row.pkValues,
+      changes: baseChanges,
+    }
+  }).filter(op => Object.keys(op.changes).length > 0)
+}
+
+async function executeSave(request: UpdateRequest) {
+  const res = await $fetch<UpdateResponse>('/api/tables/update', {
+    method: 'POST',
+    body: request,
+  })
+
+  if (res.success) {
+    dirtyRows.value = []
+    await refresh()
+    showToast(`Saved ${res.updated} row(s)`)
+  }
+  else {
+    throw new Error(res.results.map(r => r.error).filter(Boolean).join(', '))
+  }
+}
+
+function handleSaveError(err: unknown) {
+  dirtyRows.value.forEach(row => row.status = 'failed')
+  const message = err instanceof Error ? err.message : 'Failed to save changes'
+  showToast(message)
+}
+
+async function saveAllChanges() {
+  if (dirtyRows.value.length === 0 || isSaving.value || isPreviewDialogOpen.value) return
+
+  isSaving.value = true
+
+  try {
+    const updates = buildBaseUpdates()
+    if (updates.length === 0) {
+      showToast('No base table changes to save')
+      return
+    }
+
+    const request: UpdateRequest = { transaction: true, updates }
+
+    if (isRemoteHostValue.value) {
+      const preview = await $fetch<UpdatePreviewResponse>('/api/tables/update/preview', {
+        method: 'POST',
+        body: { updates },
+      })
+      previewSql.value = preview.sql
+      pendingUpdateRequest.value = request
+      isPreviewDialogOpen.value = true
+      return
+    }
+
+    await executeSave(request)
+  }
+  catch (err) {
+    handleSaveError(err)
+  }
+  finally {
+    isSaving.value = false
+  }
+}
+
+async function confirmPreviewSave() {
+  if (!pendingUpdateRequest.value) return
+  isPreviewDialogOpen.value = false
+  isSaving.value = true
+  try {
+    await executeSave(pendingUpdateRequest.value)
+  }
+  catch (err) {
+    handleSaveError(err)
+  }
+  finally {
+    isSaving.value = false
+    pendingUpdateRequest.value = null
+  }
+}
+
+function cancelPreviewSave() {
+  isPreviewDialogOpen.value = false
+  pendingUpdateRequest.value = null
+}
+
+onBeforeRouteLeave(() => {
+  if (dirtyRows.value.length > 0) {
+    const confirmed = window.confirm('You have unsaved changes. Are you sure you want to leave?')
+    if (!confirmed) return false
+  }
+})
 </script>
 
 <template>
@@ -405,6 +636,27 @@ function removeJoin(tableNameToRemove: string) {
         <div v-show="activeTab === 'data'" class="flex">
           <!-- Main content -->
           <div class="flex-1 min-w-0 space-y-4">
+            <Alert
+              v-if="!configIsReadOnly && !hasPrimaryKey"
+              variant="destructive"
+              data-testid="no-pk-alert"
+            >
+              <AlertTitle>Editing disabled</AlertTitle>
+              <AlertDescription>Editing is disabled because this table has no primary key.</AlertDescription>
+            </Alert>
+
+            <div class="flex items-center justify-between">
+              <Button
+                v-if="isWriteMode && dirtyRows.length > 0"
+                :disabled="isSaving"
+                data-testid="save-all-changes"
+                @click="saveAllChanges"
+              >
+                <SaveIcon class="mr-2 h-4 w-4" />
+                Save All Changes ({{ dirtyRows.length }})
+              </Button>
+            </div>
+
             <TableDetail
               :columns="data.columns"
               :records="data.records"
@@ -413,9 +665,12 @@ function removeJoin(tableNameToRemove: string) {
               :visible-columns="visibleColumns"
               :column-info="data.structure?.columns"
               :active-filters="activeFilters"
+              :is-write-mode="isWriteMode"
+              :dirty-rows="dirtyRows"
               @update:sort="updateSort"
               @apply-filter="applyFilter"
               @clear-filter="clearFilter"
+              @edit-row="onEditRow"
             />
 
             <Pagination
@@ -494,6 +749,59 @@ function removeJoin(tableNameToRemove: string) {
           </div>
         </div>
       </div>
+
+      <!-- Edit row dialog -->
+      <EditRowDialog
+        v-if="data && data.structure && editDialogRecord"
+        v-model="isEditDialogOpen"
+        :record="editDialogRecord"
+        :columns="data.columns"
+        :schema="schema"
+        :table-name="tableName"
+        :structure="data.structure"
+        :joined-structures="data.joinedStructures"
+        @apply="onApplyEdit"
+        @cancel="onCancelEdit"
+      />
+
+      <!-- Remote preview confirmation dialog -->
+      <UiDialog v-model:open="isPreviewDialogOpen">
+        <UiDialogContent class="max-w-3xl max-h-[80vh] overflow-auto">
+          <UiDialogHeader>
+            <UiDialogTitle>Confirm changes on remote host</UiDialogTitle>
+            <UiDialogDescription>
+              The database is on a remote host. Review the SQL that will be executed.
+            </UiDialogDescription>
+          </UiDialogHeader>
+
+          <div class="space-y-4">
+            <div
+              v-for="(sql, index) in previewSql"
+              :key="index"
+              class="bg-muted p-3 rounded-md font-mono text-sm whitespace-pre-wrap"
+            >
+              {{ sql }}
+            </div>
+          </div>
+
+          <UiDialogFooter class="gap-2">
+            <Button
+              variant="outline"
+              data-testid="preview-cancel"
+              @click="cancelPreviewSave"
+            >
+              Cancel
+            </Button>
+            <Button
+              :disabled="isSaving"
+              data-testid="preview-confirm"
+              @click="confirmPreviewSave"
+            >
+              Confirm and Save
+            </Button>
+          </UiDialogFooter>
+        </UiDialogContent>
+      </UiDialog>
 
       <!-- Toast notification -->
       <div
