@@ -102,4 +102,57 @@ describe('POST /api/query/execute read-only guard', async () => {
 
     expect(res.results[0].success).toBe(true)
   })
+
+  it('blocks transaction block with UPDATE in read-only mode', async () => {
+    const res = await $fetch('/api/query/execute', {
+      method: 'POST',
+      body: { sql: `BEGIN; UPDATE test_readonly_guard SET name = 'x' WHERE id = 1; COMMIT;` },
+    })
+
+    expect(res.results.length).toBeGreaterThan(0)
+    expect(res.results.some((r: any) => !r.success && /read.only/i.test(r.errorMessage))).toBe(true)
+  })
+
+  it('blocks CTE WITH ... DELETE in read-only mode', async () => {
+    const res = await $fetch('/api/query/execute', {
+      method: 'POST',
+      body: { sql: `WITH del AS (SELECT id FROM test_readonly_guard) DELETE FROM test_readonly_guard WHERE id IN (SELECT id FROM del)` },
+    })
+
+    expect(res.results).toHaveLength(1)
+    expect(res.results[0].success).toBe(false)
+    expect(res.results[0].errorMessage).toMatch(/read.only/i)
+  })
+
+  it('blocks DO $$ ... $$ block in read-only mode', async () => {
+    const res = await $fetch('/api/query/execute', {
+      method: 'POST',
+      body: { sql: `DO $$ BEGIN PERFORM 1; END $$` },
+    })
+
+    expect(res.results).toHaveLength(1)
+    expect(res.results[0].success).toBe(false)
+    expect(res.results[0].errorMessage).toMatch(/read.only/i)
+  })
+
+  it('blocks SELECT ... FOR UPDATE in read-only mode', async () => {
+    const res = await $fetch('/api/query/execute', {
+      method: 'POST',
+      body: { sql: `SELECT * FROM test_readonly_guard FOR UPDATE` },
+    })
+
+    expect(res.results).toHaveLength(1)
+    expect(res.results[0].success).toBe(false)
+    expect(res.results[0].errorMessage).toMatch(/read.only/i)
+  })
+
+  it('allows CTE WITH ... SELECT in read-only mode', async () => {
+    const res = await $fetch('/api/query/execute', {
+      method: 'POST',
+      body: { sql: `WITH sel AS (SELECT * FROM test_readonly_guard) SELECT * FROM sel` },
+    })
+
+    expect(res.results).toHaveLength(1)
+    expect(res.results[0].success).toBe(true)
+  })
 })

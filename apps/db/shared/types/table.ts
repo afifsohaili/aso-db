@@ -14,6 +14,11 @@ export interface FetchTableRecordsResult {
   structure?: TableStructure
 }
 
+export interface TableDataResponse extends FetchTableRecordsResult {
+  structure: TableStructure
+  joinedStructures: Record<string, TableStructure>
+}
+
 export interface RelationInfo {
   sourceSchema: string
   sourceTable: string
@@ -65,6 +70,8 @@ export interface ColumnInfo {
   comment: string | null
   isPrimaryKey: boolean
   isForeignKey: boolean
+  isGenerated?: boolean
+  generatedAlways?: boolean
   foreignKey?: {
     referencedSchema: string
     referencedTable: string

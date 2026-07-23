@@ -486,9 +486,17 @@ export default defineEventHandler(async (event) => {
       fetchTableStructure(poolInstance, schema, tableName),
     ])
 
+    const joinedStructures: Record<string, TableStructure> = {}
+    if (joins && joins.length > 0) {
+      for (const joinTable of joins) {
+        joinedStructures[`${schema}.${joinTable}`] = await fetchTableStructure(poolInstance, schema, joinTable)
+      }
+    }
+
     return {
       ...result,
       structure,
+      joinedStructures,
     }
   }
   catch (err: any) {

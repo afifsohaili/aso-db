@@ -17,6 +17,11 @@ const BLOCKED_KEYWORDS = new Set([
   'REVOKE',
   'COPY',
   'CALL',
+  'DO',
+  'BEGIN',
+  'COMMIT',
+  'ROLLBACK',
+  'TRANSACTION',
 ])
 
 const READONLY_ERROR_MESSAGE = 'Write queries are disabled in read-only mode. Run the CLI with --allow-write to enable them.'
@@ -29,12 +34,33 @@ function stripCommentsAndNormalize(sql: string): string {
     .trim()
 }
 
-function isBlockedInReadOnly(sql: string): boolean {
+function isBlockedByKeywordScan(sql: string): boolean {
   const normalized = stripCommentsAndNormalize(sql)
   if (/^EXPLAIN\s+ANALYZE\b/i.test(normalized))
     return true
-  const firstWord = normalized.split(' ')[0]?.toUpperCase()
-  return firstWord ? BLOCKED_KEYWORDS.has(firstWord) : false
+
+  const upper = normalized.toUpperCase()
+  for (const keyword of BLOCKED_KEYWORDS) {
+    const regex = new RegExp(`\\b${keyword}\\b`, 'i')
+    if (regex.test(upper))
+      return true
+  }
+  return false
+}
+
+function isBlockedInReadOnly(sql: string): boolean {
+  const parser = new Parser()
+  try {
+    const ast = parser.astify(sql, { database: 'Postgresql' })
+    const statements = Array.isArray(ast) ? ast : [ast]
+    return statements.some((stmt: { type?: string }) => {
+      const type = (stmt.type ?? '').toUpperCase()
+      return BLOCKED_KEYWORDS.has(type)
+    })
+  }
+  catch {
+    return isBlockedByKeywordScan(sql)
+  }
 }
 
 function splitStatements(sql: string): string[] {
