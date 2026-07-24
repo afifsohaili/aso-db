@@ -1,14 +1,8 @@
 import type { QueryResult } from '../../shared/types/query'
 import type { AiAutocompleteEditsResponse } from '../../shared/types/query'
-import {
-  charToTokenIndex,
-  extractStatementAtCursor,
-  formatTokensForAi,
-  parsePipeEdit,
-  tokenizeSql,
-  tokenToCharPosition,
-} from '../../utils/ai-statement'
-import { buildSchemaContext, extractTableNames } from '../../utils/ai-schema'
+import { extractStatementAtCursor } from '../../utils/ai-statement'
+import { buildFimPrompt, cleanCompletion } from '../../utils/ai-prompt'
+import { buildSchemaContext } from '../../utils/ai-schema'
 import { getPool } from '../../utils/db'
 import { generateText } from 'ai'
 import { anthropic } from '@ai-sdk/anthropic'
@@ -21,6 +15,10 @@ interface AiAutocompleteRequest {
 
 const COST_PER_1K_TOKENS: Record<string, Record<string, number>> = {
   'openai-compatible': {
+    'mistralai/codestral-2508': 0.0003,
+    'mistralai/codestral-2501': 0.0003,
+    'qwen/qwen-2.5-coder-32b-instruct': 0.00066,
+    'deepseek/deepseek-v4-flash': 0.00009,
     'gpt-4o-mini': 0.00015,
     'gpt-4o': 0.0025,
     default: 0.0005,
@@ -37,38 +35,6 @@ function calculateCost(tokensUsed: number, provider: string, model: string): str
   const costPerToken = providerCosts[model] || providerCosts.default
   const cost = (tokensUsed / 1000) * costPerToken
   return `$${cost.toFixed(6)}`
-}
-
-function getSystemPrompt(schemaContext: string): string {
-  return `You are a SQL autocomplete assistant. You MUST complete the partial SQL query using ONLY the columns and tables listed in the schema below.
-
-CRITICAL RULES — FOLLOW EXACTLY:
-1. You MUST ONLY use column names that appear in the schema below. NEVER invent or hallucinate columns.
-2. You MUST ONLY use table names that appear in the schema below.
-3. Return ONLY pipe-delimited edits. No explanations, no markdown, no backticks.
-4. Match PostgreSQL syntax exactly.
-5. Keep suggestions concise (1-3 lines typically).
-6. Do not repeat text that is already present in the user's query.
-
-EDIT FORMAT (one per line):
-index|length|mode|text
-- index: starting token index to edit
-- length: number of tokens to replace (0 for insert)
-- mode: 'r' for replace, 'i' for insert
-- text: the replacement text (may contain spaces, no pipes)
-
-EXAMPLE:
-Tokens: 0|select 1|* 2|from 3|users
-User wants to expand * to columns:
-1|1|r|id, email, created_at
-
-EXAMPLE 2:
-Tokens: 0|select 1|u. 2|from 3|users
-User wants alias expansion:
-1|3|r|u.id, u.email from users u
-
-Available database schema (ONLY these columns exist):
-${schemaContext}`
 }
 
 export default defineEventHandler(
@@ -93,7 +59,7 @@ export default defineEventHandler(
       })
     }
 
-    const model = process.env.ASO_AI_MODEL || 'gpt-4o-mini'
+    const model = process.env.ASO_AI_MODEL || 'mistralai/codestral-2508'
     const maxTokens = parseInt(
       process.env.ASO_AI_MAX_TOKENS || '1500',
       10,
@@ -118,29 +84,26 @@ export default defineEventHandler(
       databaseUrl,
     )
 
-    // Tokenize the full statement
-    const tokens = tokenizeSql(statement.fullStatement)
-    const cursorTokenIndex = charToTokenIndex(tokens, cursorPosition - (sql.length - statement.fullStatement.length))
+    // Build the FIM prompt
+    const { system: systemPrompt, user: userPrompt } = buildFimPrompt(
+      {
+        schemaContext,
+        beforeCursor: statement.beforeCursor,
+        afterCursor: statement.afterCursor,
+      },
+      model,
+    )
 
-    // Build pipe-delimited token representation
-    const tokenizedQuery = formatTokensForAi(tokens)
-
-    // Build the prompt
-    const systemPrompt = getSystemPrompt(schemaContext)
-    const userPrompt = `Tokenized query (cursor at index ${cursorTokenIndex}):
-${tokenizedQuery}
-
-Provide edits:`
+    const provider = process.env.ASO_AI_PROVIDER || 'openai-compatible'
 
     console.log('[AI Backend] === REQUEST BODY ===')
-    console.log('[AI Backend] Provider:', process.env.ASO_AI_PROVIDER || 'openai-compatible')
+    console.log('[AI Backend] Provider:', provider)
     console.log('[AI Backend] Model:', model)
     console.log('[AI Backend] System prompt length:', systemPrompt.length, 'chars')
-    console.log('[AI Backend] User prompt:', userPrompt)
+    console.log('[AI Backend] User prompt length:', userPrompt.length, 'chars')
     console.log('[AI Backend] Schema context length:', schemaContext.length, 'chars')
     console.log('[AI Backend] Schema context preview:', schemaContext.slice(0, 200))
 
-    const provider = process.env.ASO_AI_PROVIDER || 'openai-compatible'
     let result: { text: string; usage?: { totalTokens?: number } }
 
     try {
@@ -189,59 +152,24 @@ Provide edits:`
       })
     }
 
-    // Parse pipe-delimited edits
-    const edits = parsePipeEdits(result.text)
-    console.log('[AI Backend] Parsed edits:', edits.length)
+    // Clean the raw completion and build a single insert edit
+    const suggestion = cleanCompletion(result.text)
+    const edits = suggestion
+      ? [{ from: cursorPosition, to: cursorPosition, insert: suggestion }]
+      : []
 
-    // Convert token edits to character positions
-    const charEdits = edits.map((edit) => {
-      const from = tokenToCharPosition(tokens, edit.index)
-      const to = tokenToCharPosition(tokens, edit.index + edit.length)
-      return {
-        from,
-        to,
-        insert: edit.text,
-      }
-    })
+    console.log('[AI Backend] Suggestion:', suggestion.slice(0, 50))
 
     // Calculate cost
     const tokensUsed = result.usage?.totalTokens || 0
     const estimatedCost = calculateCost(tokensUsed, provider, model)
 
-    // Compute ghost text suggestion (text from cursor to first unchanged position)
-    const cursorInStatement = cursorPosition - (sql.length - statement.fullStatement.length)
-    let suggestion = ''
-    if (charEdits.length > 0) {
-      const firstEdit = charEdits[0]!
-      // Ghost text is the inserted text minus any prefix that overlaps with after-cursor text
-      suggestion = firstEdit.insert
-    }
-
-    console.log('[AI Backend] Returning', charEdits.length, 'edits, suggestion:', suggestion.slice(0, 50))
-
     return {
       suggestion,
-      edits: charEdits,
+      edits,
       duration: Date.now() - startTime,
       tokensUsed,
       estimatedCost,
     }
   },
 )
-
-function parsePipeEdits(responseText: string): Array<{ index: number; length: number; mode: 'replace' | 'insert'; text: string }> {
-  const edits: Array<{ index: number; length: number; mode: 'replace' | 'insert'; text: string }> = []
-
-  const lines = responseText.trim().split('\n')
-  for (const line of lines) {
-    const trimmed = line.trim()
-    if (!trimmed) continue
-
-    const edit = parsePipeEdit(trimmed)
-    if (edit) {
-      edits.push(edit)
-    }
-  }
-
-  return edits
-}

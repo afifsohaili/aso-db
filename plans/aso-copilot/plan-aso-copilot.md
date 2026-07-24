@@ -87,7 +87,7 @@ User types → 500ms debounce
 {
   "enabled": true,
   "providerUrl": "https://api.openai.com/v1",
-  "model": "gpt-4o-mini",
+  "model": "mistralai/codestral-2508",
   "maxTokens": 1500
 }
 ```
@@ -102,7 +102,7 @@ User types → 500ms debounce
 # AI Autocomplete Configuration (all optional)
 ASO_AI_ENABLED=true                          # Enable AI autocomplete (default: false)
 ASO_AI_PROVIDER_URL=https://api.openai.com/v1 # Provider base URL
-ASO_AI_MODEL=gpt-4o-mini                     # Model name
+ASO_AI_MODEL=mistralai/codestral-2508          # Model name (default)
 ASO_AI_API_KEY=sk-...                        # API key
 ASO_AI_MAX_TOKENS=1500                       # Max tokens for schema context (default: 1500)
 ```
@@ -237,7 +237,7 @@ export default defineEventHandler(async (event) => {
   }
   
   const apiKey = process.env.ASO_AI_API_KEY
-  const model = process.env.ASO_AI_MODEL || 'gpt-4o-mini'
+  const model = process.env.ASO_AI_MODEL || 'mistralai/codestral-2508'
   const maxTokens = parseInt(process.env.ASO_AI_MAX_TOKENS || '1500')
   
   // Extract statement at cursor
@@ -489,6 +489,8 @@ async function buildSchemaContext(
 
 | Provider  | Model           | Input Cost  | Output Cost | Est. per suggestion |
 |-----------|-----------------|-------------|-------------|---------------------|
+| OpenRouter| codestral-2508  | $0.30/1M    | $0.90/1M    | ~$0.0006            |
+| OpenRouter| qwen2.5-coder-32b| $0.66/1M   | $1.00/1M    | ~$0.0008            |
 | OpenAI    | gpt-4o-mini     | $0.15/1M    | $0.60/1M    | ~$0.0003            |
 | OpenAI    | gpt-4o          | $2.50/1M    | $10/1M      | ~$0.005             |
 | Anthropic | Claude Haiku    | $0.25/1M    | $1.25/1M    | ~$0.0005            |
