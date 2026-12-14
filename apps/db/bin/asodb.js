@@ -520,7 +520,7 @@ function parseCliArgs(argv) {
       openBrowser = false;
       continue;
     }
-    if (current === "--allow-write") {
+    if (current === "--allow-write" || current === "-w") {
       allowWrite = true;
       continue;
     }
@@ -560,7 +560,7 @@ async function waitForServer(port, timeout = 3e4) {
   const startTime = Date.now();
   while (Date.now() - startTime < timeout) {
     try {
-      const response = await fetch(`http://127.0.0.1:${port}/overview`);
+      const response = await fetch(`http://127.0.0.1:${port}/home`);
       if (response.status === 200) {
         return;
       }
@@ -608,10 +608,10 @@ async function main() {
     child.kill();
     throw error;
   }
-  const overviewUrl = `http://127.0.0.1:${port}/overview`;
-  console.log(`ASO-DB running at ${overviewUrl}`);
+  const homeUrl = `http://127.0.0.1:${port}/home`;
+  console.log(`ASO-DB running at ${homeUrl}`);
   if (args.openBrowser) {
-    await open_default(overviewUrl);
+    await open_default(homeUrl);
   }
   const shutdown = (signal) => {
     console.log(`

@@ -2,9 +2,7 @@
 
 ## Overview
 
-ASO-DB is an AI-assisted database tool for developers. It is distributed via npm as a CLI that launches a local web interface for writing SQL, exploring schema, inspecting query performance, and optionally using BYOK AI assistance.
-
-**Tagline:** *Your AI pair programmer for SQL*
+ASO-DB is a database tool for developers. It is distributed via npm as a CLI that launches a local web interface for writing SQL, exploring schema, and inspecting query performance.
 
 ## Planning Status
 
@@ -15,12 +13,11 @@ This document is a working product + technical planning spec.
 
 ## Product Vision
 
-Every developer deserves an intelligent database interface that:
+Every developer deserves a database interface that:
 - Understands schema contextually
-- Suggests queries in natural language
 - Provides instant autocomplete for tables/columns
 - Visualizes query performance
-- Works locally by default, with AI optional via BYOK hosted providers or local models
+- Works locally by default
 
 ## Architecture
 
@@ -37,7 +34,7 @@ Every developer deserves an intelligent database interface that:
 ┌─────────────────────────────────────────┐
 │  Nitro Backend (localhost, random port)│
 │  ├── API: /api/query, /api/schema      │
-│  ├── API: /api/explain, /api/ai/chat   │
+│  ├── API: /api/explain                 │
 │  ├── pg driver (Postgres in v1)        │
 │  └── Local SQLite (history, metadata)  │
 └─────────────────────────────────────────┘
@@ -47,8 +44,7 @@ Every developer deserves an intelligent database interface that:
 │  Vite Frontend (Plain TypeScript + DOM)│
 │  ├── CodeMirror 6 Editor               │
 │  ├── TanStack Table (results)          │
-│  ├── Schema Explorer Sidebar           │
-│  └── AI Chat Panel                     │
+│  └── Schema Explorer Sidebar           │
 └─────────────────────────────────────────┘
 ```
 
@@ -89,7 +85,6 @@ ASO-DB should prefer env-based startup in v1.
 - [x] Query permissions follow the PostgreSQL user used at app launch
 - [x] SSH tunneling is out of scope
 - [x] Open source under MIT
-- [x] No-AI mode must be fully functional
 
 ### Core Query Interface
 - [ ] CodeMirror 6 SQL editor with syntax highlighting
@@ -104,20 +99,7 @@ ASO-DB should prefer env-based startup in v1.
 - [ ] Show indexes and foreign keys
 - [ ] Click to insert table/column names into editor
 - [ ] Search/filter schema objects
-
-### AI Assistance (BYOK - Bring Your Own Key)
-- [ ] Side panel chat interface
-  - Natural language to SQL: "Show me all users who signed up last month"
-  - Explain query: "What does this query do?"
-  - Optimize query: "How can I make this faster?"
-  - Schema questions: "Which tables have user_id foreign keys?"
-- [ ] Support providers: OpenAI, Anthropic, Google, Ollama (local)
-- [ ] API keys stored in OS keychain, never in plaintext
-
-### No-AI Mode (Locked)
-- [ ] All core querying, schema exploration, `EXPLAIN`, and history work without AI credentials
-- [ ] AI controls are hidden when no provider is configured
-- [ ] Local schema-aware autocomplete remains available without any AI provider
+- [ ] Schema-aware autocomplete for table and column names
 
 ### Security & Safety
 - [ ] Enforce single-statement execution in v1
@@ -126,7 +108,7 @@ ASO-DB should prefer env-based startup in v1.
 - [ ] Postgres connection uses `default_transaction_read_only=on` in read-only mode as a second layer of accidental protection
 - [ ] Visual write-mode warning: fixed red border around the entire page when not in read-only mode
 - [ ] Only binds to localhost (`127.0.0.1`)
-- [ ] Never send schema/query text to AI unless the user explicitly uses an AI feature
+- [ ] No schema or query text is sent to third-party services
 - [ ] Auto-detect common env files and common PostgreSQL env conventions across popular frameworks
 
 ### Performance
@@ -154,12 +136,9 @@ apps/db/
 │   │   ├── api/
 │   │   │   ├── query.post.ts      # Execute SQL
 │   │   │   ├── schema.get.ts      # Get schema info
-│   │   │   ├── explain.post.ts    # EXPLAIN query
-│   │   │   └── ai/
-│   │   │       └── chat.post.ts   # AI chat completion
+│   │   │   └── explain.post.ts    # EXPLAIN query
 │   │   ├── lib/
 │   │   │   ├── db.ts              # DB connection manager
-│   │   │   ├── ai.ts              # AI SDK integration
 │   │   │   └── env.ts             # Env detection / connection resolution
 │   │   └── utils/
 │   │       └── schema-cache.ts    # Schema metadata cache
@@ -171,7 +150,6 @@ apps/db/
 │       │   ├── ResultsTable/
 │       │   ├── ResultTabs/
 │       │   ├── SchemaExplorer/
-│       │   ├── AiChat/
 │       │   └── QueryHistory/
 │       └── styles/
 ├── bin/
@@ -184,9 +162,7 @@ apps/db/
 **Server (Nitro):**
 - `nitropack` - Server framework
 - `pg` - PostgreSQL driver
-- `ai` + `@ai-sdk/*` - AI SDK for multiple providers
 - `better-sqlite3` - Local SQLite (synchronous, fast)
-- `keytar` - OS keychain access
 - `zod` - Schema validation
 - `connection-string` - Connection string parsing
 
@@ -202,7 +178,6 @@ apps/db/
 - **Permissions:** follow the launched DB user's privileges
 - **SSH tunneling:** out of scope
 - **MySQL/MariaDB:** post-v1
-- **AI:** optional BYOK; app remains fully usable without AI
 
 ### CodeMirror 6 Setup
 
@@ -227,25 +202,6 @@ apps/db/
 // - Copy to clipboard (selected rows/cells)
 ```
 
-### AI Integration (ai SDK)
-
-```ts
-// Server-side AI route
-import { generateText, streamText } from 'ai'
-import { openai } from '@ai-sdk/openai'
-import { anthropic } from '@ai-sdk/anthropic'
-
-// Providers supported:
-// - openai (gpt-4, gpt-4o-mini)
-// - anthropic (claude-3-5-sonnet, claude-3-haiku)
-// - google (gemini-pro)
-// - ollama (local models)
-
-// v1 scope:
-// - chat mode streams responses
-// - no inline ghost completion in v1
-```
-
 ### Connection and Launch Model
 
 ```ts
@@ -254,8 +210,6 @@ interface CliArgs {
   port?: number           // Server port (random if not specified)
   'no-open'?: boolean     // Don't auto-open browser
   'allow-write'?: boolean // Disable read-only protections (default: false)
-  'ai-provider'?: string  // Default AI provider
-  'ai-model'?: string     // Default AI model
 }
 
 // Connection resolution priority:
@@ -265,7 +219,6 @@ interface CliArgs {
 
 // Storage:
 // - Local metadata DB: OS-appropriate app data path
-// - AI API keys: OS keychain via keytar
 // - DB connection strings are not persisted in v1
 ```
 
@@ -281,7 +234,7 @@ interface CliArgs {
 ### Security & Privacy Model (Locked)
 
 - Backend binds only to `127.0.0.1`
-- AI calls are opt-in; no schema/query leaves the machine unless the user explicitly invokes an AI feature
+- No schema or query text is sent to third-party services
 - Docs/onboarding should prefer env files over raw connection strings copied into shell history
 - CLI connection input, when supplied, is always a full PostgreSQL connection string
 
@@ -289,31 +242,33 @@ interface CliArgs {
 
 **Brand:** ASO-DB (tool) vs ASO (marketing)
 - Dark theme by default (developer tool aesthetic)
-- VS Code-like layout: sidebar | editor | results | chat panel
+- VS Code-like layout: sidebar | editor | results
 - Compact, information-dense UI
 - Keyboard-first navigation
 
 **Layout:**
 ```
-┌─────────────────────────────────────────────────────────────┐
-│  ASO-DB    [Connection: localhost:5432/myapp]   [Settings ⚙] │
-├──────────┬──────────────────────────────────┬───────────────┤
-│          │ [Tab 1] [Tab 2]                 │ AI CHAT       │
-│ SCHEMA   │ ┌────────────────────────────┐  │               │
-│          │ │ SELECT * FROM users        │  │ How can I...  │
-│ ▼ users  │ │ WHERE created_at > NOW()   │  │               │
-│   id     │ │                            │  │ [Send]        │
-│   email  │ │                            │  │               │
-│   name   │ └────────────────────────────┘  │               │
-│          │                                  │               │
-│ ▶ orders │ ┌────────────────────────────┐  │               │
-│ ▶ items  │ │ Results (243 rows)         │  │               │
-│ [🔍]     │ │ id │ email      │ name    │  │               │
-│          │ │ 1  │ a@b.com    │ Alice   │  │               │
-│          │ │ 2  │ b@c.com    │ Bob     │  │               │
-│          │ └────────────────────────────┘  │               │
-│          │ [History] [Explain]             │               │
-└──────────┴──────────────────────────────────┴───────────────┘
+┌──────────┬──────────────────────────────────────────────────┐
+│  ASO-DB    [Connection: localhost:5432/myapp]   [Settings]  │
+├──────────┼──────────────────────────────────────────────────┤
+│          │ [Tab 1] [Tab 2]                                  │
+│ SCHEMA   │ ┌──────────────────────────────────────────────┐ │
+│          │ │ SELECT * FROM users                          │ │
+│ ▼ users  │ │ WHERE created_at > NOW()                     │ │
+│   id     │ │                                              │ │
+│   email  │ │                                              │ │
+│   name   │ └──────────────────────────────────────────────┘ │
+│          │                                                  │
+│ ▶ orders │ ┌──────────────────────────────────────────────┐ │
+│ ▶ items  │ │ Results (243 rows)                           │ │
+│ [search] │ │ id │ email      │ name                       │ │
+│          │ │ 1  │ a@b.com    │ Alice                      │ │
+│          │ │ 2  │ b@c.com    │ Bob                        │ │
+│          │ └──────────────────────────────────────────────┘ │
+│          │ [History] [Explain]                              │
+│          │                                                  │
+│          │                                                  │
+└──────────┴──────────────────────────────────────────────────┘
 ```
 
 ## Implementation Phases
@@ -336,21 +291,14 @@ interface CliArgs {
 - [ ] Basic schema explorer sidebar
 - [ ] Local schema-aware autocomplete
 
-### Phase 3: AI Integration (Week 3)
-- [ ] AI SDK setup with multiple providers
-- [ ] Chat panel UI
-- [ ] AI chat endpoint (streaming)
-- [ ] API key management (keytar integration)
-
-### Phase 4: Polish (Week 4)
+### Phase 3: Polish (Week 3)
 - [ ] Single-statement validation
 - [ ] `EXPLAIN` integration
 - [ ] Query history (SQLite)
-- [ ] OS keychain integration
 - [ ] Long-running query cancellation
 - [ ] Expand env auto-detection across common framework conventions
 
-### Phase 5: Release (Week 5)
+### Phase 4: Release (Week 4)
 - [ ] Documentation
 - [ ] README with examples
 - [ ] npm package publishing setup
@@ -362,7 +310,6 @@ interface CliArgs {
 - [ ] MySQL support
 - [ ] SSH tunneling
 - [ ] Data visualization / charts
-- [ ] Ghost text inline suggestions
 - [ ] Connection profiles
 - [ ] Localhost API origin/session protections
 - [ ] Large-result optimizations beyond full fetch
@@ -404,7 +351,6 @@ Post-MVP:
 
 - [ ] CLI installs via npm
 - [ ] Active daily users (telemetry opt-in)
-- [ ] AI feature usage rate
 - [ ] GitHub stars
 - [ ] Community Discord/Slack growth
 
@@ -414,11 +360,10 @@ Post-MVP:
 - **CLI command:** `asodb`
 - **NPM package:** `asodb`
 - **Marketing site:** aso-db.dev (or aso.db subdomain)
-- **Logo:** database cylinder + AI spark/brain element
-- **Tagline:** "Your AI pair programmer for SQL"
+- **Logo:** database cylinder
 
 ---
 
 **Status:** Revised planning draft - aligned with current v1 decisions
-**Last Updated:** 2026-04-15
+**Last Updated:** 2026-12-14
 **Next Step:** Begin Phase 1 when approved; refine post-v1 features as implementation evolves

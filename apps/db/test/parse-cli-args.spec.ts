@@ -7,6 +7,7 @@ describe('parseCliArgs', () => {
     expect(parseCliArgs(['postgresql://user:pass@localhost:5432/app'])).toEqual({
       connectionString: 'postgresql://user:pass@localhost:5432/app',
       openBrowser: true,
+      allowWrite: false,
       port: undefined,
     })
   })
@@ -15,6 +16,7 @@ describe('parseCliArgs', () => {
     expect(parseCliArgs(['postgres://user:pass@localhost:5432/app', '--port', '4545', '--no-open'])).toEqual({
       connectionString: 'postgres://user:pass@localhost:5432/app',
       openBrowser: false,
+      allowWrite: false,
       port: 4545,
     })
   })

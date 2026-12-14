@@ -5,7 +5,6 @@ import { EditorState, Prec, Compartment } from '@codemirror/state'
 import { sql } from '@codemirror/lang-sql'
 import { oneDark } from '@codemirror/theme-one-dark'
 import { basicSetup } from 'codemirror'
-import { inlineCompletion, rejectInlineCompletion } from '@marimo-team/codemirror-ai'
 import { format } from 'sql-formatter'
 import PlayIcon from '~icons/lucide/play'
 import PlayPartialIcon from '~icons/lucide/play-circle'
@@ -26,14 +25,12 @@ interface Props {
   loading?: boolean
   readOnly?: boolean
   schema?: Record<string, Record<string, string[]>> | null
-  aiEnabled?: boolean
 }
 
 const props = withDefaults(defineProps<Props>(), {
   loading: false,
   readOnly: true,
   schema: null,
-  aiEnabled: false,
 })
 
 const emit = defineEmits<{
@@ -42,14 +39,9 @@ const emit = defineEmits<{
   'run-selected': [selectedSql: string]
 }>()
 
-const lastSuggestion = ref<{ tokens: number; cost: string } | null>(null)
-const aiError = ref(false)
-const pendingEdits = ref<Array<{ from: number; to: number; insert: string }>>([])
-
 const editorRef = ref<HTMLDivElement | null>(null)
 let editorView: EditorView | null = null
 const sqlCompartment = new Compartment()
-const aiCompartment = new Compartment()
 
 function getSelectedText(): string {
   if (!editorView) return ''
@@ -111,107 +103,7 @@ function handleFormat() {
   }
 }
 
-function applyAiEdits() {
-  if (!editorView || pendingEdits.value.length === 0) return false
-
-  const changes = pendingEdits.value.map(edit => ({
-    from: edit.from,
-    to: edit.to,
-    insert: edit.insert,
-  }))
-
-  editorView.dispatch({
-    changes,
-    selection: { anchor: changes[changes.length - 1].from + changes[changes.length - 1].insert.length },
-  })
-
-  pendingEdits.value = []
-
-  // Auto-format after AI edit
-  setTimeout(() => {
-    handleFormat()
-  }, 50)
-
-  return true
-}
-
-function clearAiSuggestion() {
-  pendingEdits.value = []
-  if (editorView) {
-    rejectInlineCompletion(editorView)
-  }
-}
-
-function createAiExtension(): any[] {
-  console.log('[AI] createAiExtension called, aiEnabled:', props.aiEnabled)
-  if (!props.aiEnabled) return []
-
-  return [
-    inlineCompletion({
-      delay: 300,
-      fetchFn: async (state, _signal, _view) => {
-        const cursor = state.selection.main.head
-        const sql = state.doc.toString()
-
-        console.log('[AI] fetchFn called, cursor:', cursor, 'sql length:', sql.length)
-
-        try {
-          const res = await $fetch('/api/ai/autocomplete', {
-            method: 'POST',
-            body: { sql, cursorPosition: cursor },
-          }) as {
-            suggestion: string
-            edits: Array<{ from: number; to: number; insert: string }>
-            tokensUsed: number
-            estimatedCost: string
-          }
-
-          console.log('[AI] Response:', res)
-
-          if (!res.suggestion) {
-            pendingEdits.value = []
-            return ''
-          }
-
-          lastSuggestion.value = {
-            tokens: res.tokensUsed,
-            cost: res.estimatedCost,
-          }
-          aiError.value = false
-
-          // Store edits for surgical application on Tab
-          pendingEdits.value = res.edits || []
-
-          return res.suggestion
-        }
-        catch (err) {
-          console.error('[AI] Error:', err)
-          aiError.value = true
-          pendingEdits.value = []
-          return ''
-        }
-      },
-    }),
-  ]
-}
-
-// Inject dark-theme CSS for inline suggestion
-function injectGhostTextStyles() {
-  if (document.getElementById('ai-ghost-text-styles')) return
-  const style = document.createElement('style')
-  style.id = 'ai-ghost-text-styles'
-  style.textContent = `
-    .cm-inline-suggestion {
-      color: #a0a0a0 !important;
-      opacity: 0.8 !important;
-      font-style: italic !important;
-    }
-  `
-  document.head.appendChild(style)
-}
-
 onMounted(() => {
-  injectGhostTextStyles()
   if (!editorRef.value) return
 
   const customKeymap = Prec.high(keymap.of([
@@ -229,23 +121,6 @@ onMounted(() => {
         return true
       },
     },
-    {
-      key: 'Tab',
-      run: () => {
-        // If we have pending edits, apply them surgically
-        if (pendingEdits.value.length > 0) {
-          return applyAiEdits()
-        }
-        return false // Let default Tab behavior handle indent
-      },
-    },
-    {
-      key: 'Escape',
-      run: () => {
-        clearAiSuggestion()
-        return true
-      },
-    },
   ]))
 
   const startState = EditorState.create({
@@ -255,7 +130,6 @@ onMounted(() => {
       sqlCompartment.of(sql()),
       oneDark,
       customKeymap,
-      aiCompartment.of([]),
       EditorView.updateListener.of((update) => {
         if (update.docChanged) {
           emit('update:modelValue', update.state.doc.toString())
@@ -281,14 +155,6 @@ onMounted(() => {
   if (props.schema) {
     editorView.dispatch({
       effects: sqlCompartment.reconfigure(sql({ schema: props.schema })),
-    })
-  }
-
-  // Apply AI extension if already enabled
-  if (props.aiEnabled) {
-    console.log('[AI] aiEnabled already true at mount, applying extension')
-    editorView.dispatch({
-      effects: aiCompartment.reconfigure(createAiExtension()),
     })
   }
 })
@@ -319,25 +185,6 @@ watch(() => props.schema, (newSchema) => {
   editorView.dispatch({
     effects: sqlCompartment.reconfigure(schemaConfig),
   })
-}, { immediate: true })
-
-// Reconfigure AI extension when aiEnabled prop changes
-watch(() => props.aiEnabled, (enabled) => {
-  console.log('[AI] aiEnabled changed:', enabled)
-  if (!editorView) return
-
-  if (enabled) {
-    console.log('[AI] Applying AI extension')
-    editorView.dispatch({
-      effects: aiCompartment.reconfigure(createAiExtension()),
-    })
-  }
-  else {
-    console.log('[AI] Removing AI extension')
-    editorView.dispatch({
-      effects: aiCompartment.reconfigure([]),
-    })
-  }
 }, { immediate: true })
 </script>
 
@@ -401,32 +248,6 @@ watch(() => props.aiEnabled, (enabled) => {
               <p>Format SQL</p>
             </TooltipContent>
           </Tooltip>
-
-          <template v-if="aiEnabled">
-            <Separator orientation="vertical" class="h-6" />
-
-            <Tooltip>
-              <TooltipTrigger as-child>
-                <div
-                  class="h-2 w-2 rounded-full"
-                  :class="{
-                    'bg-green-500': !aiError,
-                    'bg-yellow-500': aiError,
-                  }"
-                />
-              </TooltipTrigger>
-              <TooltipContent>
-                <p>{{ aiError ? 'AI provider error' : 'AI enabled' }}</p>
-              </TooltipContent>
-            </Tooltip>
-
-            <span
-              v-if="lastSuggestion"
-              class="text-xs text-muted-foreground"
-            >
-              {{ lastSuggestion.tokens }}t · {{ lastSuggestion.cost }}
-            </span>
-          </template>
         </div>
       </CardHeader>
 

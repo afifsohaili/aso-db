@@ -1,6 +1,6 @@
 # ASO-DB
 
-AI-assisted database tool for developers. Query with natural language, explore schemas visually, and get intelligent SQL suggestions.
+A local database tool for developers. Explore schemas visually, write SQL against PostgreSQL, and inspect query results.
 
 ## Quick Start
 
@@ -26,11 +26,6 @@ asodb [options] <postgresql-connection-string>
 | `-w`, `--allow-write` | **Enable write queries.** Without this flag, ASO-DB blocks INSERT, UPDATE, DELETE, and DDL. A red border appears on the page when writes are enabled as a safety warning. |
 | `--no-open` | Do not open the browser automatically. |
 | `--port <number>` | Run the server on a custom port (default: auto). |
-| `--ai-enabled` | Enable AI-powered query generation and SQL suggestions. |
-| `--ai-provider <name>` | AI provider: `openai` or `anthropic`. |
-| `--ai-model <name>` | Model name, e.g. `gpt-4o` or `claude-sonnet-4`. |
-| `--ai-api-key <key>` | API key for the chosen AI provider. |
-| `--ai-max-tokens <number>` | Max tokens per AI request. |
 
 ### Examples
 
@@ -44,9 +39,6 @@ asodb --allow-write postgresql://user:pass@localhost:5432/mydb
 
 # Custom port, no browser
 asodb --port 3333 --no-open postgresql://user:pass@localhost:5432/mydb
-
-# With AI enabled
-asodb --ai-enabled --ai-provider openai --ai-api-key $OPENAI_KEY postgresql://user:pass@localhost:5432/mydb
 ```
 
 ## Monorepo Structure
