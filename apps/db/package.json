@@ -13,7 +13,7 @@
   "scripts": {
     "build": "nuxt build && pnpm build:cli",
     "build:cli": "esbuild bin/asodb.ts --bundle --platform=node --target=node20 --outfile=bin/asodb.js --format=esm",
-    "dev": "nuxt dev --port 3301",
+    "dev": "nuxt dev --host 0.0.0.0 --port 3301",
     "generate": "nuxt generate",
     "preview": "nuxt preview",
     "postinstall": "nuxt prepare",

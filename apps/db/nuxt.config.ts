@@ -23,6 +23,10 @@ export default defineNuxtConfig({
       Icons(),
       tailwindcss(),
     ],
+    server: {
+      // Vite blocks non-localhost Host headers; allow tailnet + mDNS names.
+      allowedHosts: ['.ts.net', '.local'],
+    },
   },
   runtimeConfig: {
     databaseUrl: '', // Server-only, set via NUXT_DATABASE_URL env var
